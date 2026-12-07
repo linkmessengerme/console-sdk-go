@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added online receipts: `client.Receipts` with `Create`, `Get`, `GetByExternalID`,
+  `MarkInvoicePaid` and `CancelInvoice`, using a separate lazily minted `receipts` token.
+- `Idempotency-Key` is generated (UUIDv4) when not given (`receipts.WithIdempotencyKey`).
+- Domain refusals are typed: `*receipts.ResultError` matches `receipts.Err*` sentinels
+  with `errors.Is` (for example `ErrRecipientNotFound`, `ErrInvoiceClosed`).
+- `APIError.Body` keeps the raw response body of non-2xx answers.
+
 ## 0.4.0 — 2026-10-29
 
 - Added Mini Apps merchant payments: create, read, lookup by merchant reference,
