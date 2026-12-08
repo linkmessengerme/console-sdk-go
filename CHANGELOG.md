@@ -4,7 +4,10 @@
 
 - Added online receipts: `client.Receipts` with `Create`, `Get`, `GetByExternalID`,
   `MarkInvoicePaid` and `CancelInvoice`, using a separate lazily minted `receipts` token.
-- `Idempotency-Key` is generated (UUIDv4) when not given (`receipts.WithIdempotencyKey`).
+- `Create` needs an idempotency key (`receipts.WithIdempotencyKey`) or an `ExternalID`; with only
+  `ExternalID` the key is `ext-` + first 40 hex of SHA-256(external id) (`receipts.ExternalIDKey`),
+  so a retry never creates a duplicate receipt. Neither given is a local `ErrInvalidRequest`.
+  Mark-paid and cancel default to `paid-<id>` / `cancel-<id>`.
 - Domain refusals are typed: `*receipts.ResultError` matches `receipts.Err*` sentinels
   with `errors.Is` (for example `ErrRecipientNotFound`, `ErrInvoiceClosed`).
 - `APIError.Body` keeps the raw response body of non-2xx answers.

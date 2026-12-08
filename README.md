@@ -219,8 +219,12 @@ if errors.Is(err, receipts.ErrRecipientNotFound) { /* the recipient is not a Lin
 Amounts are `int64` minor units (decimal strings on the wire). Responses never contain the
 recipient phone.
 
-`Create`, `MarkInvoicePaid` and `CancelInvoice` always send an `Idempotency-Key` (UUIDv4 unless
-you pass `WithIdempotencyKey`; 1-128 letters, digits, `_`, `-`, `:`). The server stores the key
+`Create`, `MarkInvoicePaid` and `CancelInvoice` always send an `Idempotency-Key` (1-128 letters,
+digits, `_`, `-`, `:`). A random key would silently issue a duplicate receipt on a retry, so
+`Create` requires either `WithIdempotencyKey` or `ExternalID`; with only `ExternalID` the key is
+derived: `ext-` + the first 40 hex characters of SHA-256(`ExternalID`) (`receipts.ExternalIDKey`).
+With neither, `Create` returns `ErrInvalidRequest` without sending anything. `MarkInvoicePaid` and
+`CancelInvoice` default to `paid-<receipt id>` / `cancel-<receipt id>`. The server stores the key
 for `Create` for 24 hours (same key and body returns the stored result; a different body or the
 same `ExternalID` under another key is `ErrIdempotencyConflict`); mark-paid and cancel are
 idempotent by state, so repeating them is safe. Persist the key with your order and reuse it

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,8 +68,8 @@ func TestCreate_SendsIdempotencyKeyAndScope(t *testing.T) {
 	if call.path != "/sdk/v1/receipts" || call.auth != "Bearer rcpt" {
 		t.Fatalf("path=%q auth=%q", call.path, call.auth)
 	}
-	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(call.key) {
-		t.Fatalf("generated key %q is not a UUIDv4", call.key)
+	if call.key != receipts.ExternalIDKey("order-1") || !regexp.MustCompile(`^ext-[0-9a-f]{40}$`).MatchString(call.key) {
+		t.Fatalf("derived key %q", call.key)
 	}
 	if call.body["kind"] != "RECEIPT_KIND_SALE" || call.body["phone"] != "+99365000000" || call.body["delivery_fee"] != "100" {
 		t.Fatalf("body=%v", call.body)
@@ -101,6 +102,57 @@ func TestCreate_PassesCallerIdempotencyKey(t *testing.T) {
 	}
 	if len(*calls) != 1 {
 		t.Fatalf("invalid key must not reach the network, calls=%d", len(*calls))
+	}
+}
+
+func TestExternalIDKey_SharedVector(t *testing.T) {
+	// Shared across all Console SDKs.
+	if got := receipts.ExternalIDKey("order-42"); got != "ext-3bf8b157c4238eefe5ae4a66eca81c6b887d4dce" {
+		t.Fatalf("key=%q", got)
+	}
+}
+
+func TestCreate_WithoutKeyOrExternalIDIsRefusedLocally(t *testing.T) {
+	c, calls := receiptsClient(t, 200, `{}`)
+	req := sampleCreate()
+	req.ExternalID = ""
+	_, err := c.Receipts.Create(context.Background(), req)
+	if !errors.Is(err, receipts.ErrInvalidRequest) {
+		t.Fatalf("err=%v", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "WithIdempotencyKey") || !strings.Contains(msg, "ExternalID") {
+		t.Fatalf("message must name both options: %q", msg)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("calls=%d", len(*calls))
+	}
+	// An explicit key alone is enough.
+	c, calls = receiptsClient(t, 200, `{"result":"CREATE_RECEIPT_RESULT_CODE_OK","receipt":`+receiptRefJSON+`}`)
+	if _, err := c.Receipts.Create(context.Background(), req, receipts.WithIdempotencyKey("k-1")); err != nil || (*calls)[0].key != "k-1" {
+		t.Fatalf("err=%v calls=%+v", err, *calls)
+	}
+}
+
+func TestMarkPaidAndCancel_DeterministicKeys(t *testing.T) {
+	id := "0b6c1d36-9a4e-4d3c-8f55-0a5b1f7a2c10"
+	c, calls := receiptsClient(t, 200, `{"result":"MARK_INVOICE_PAID_RESULT_CODE_OK","receipt":`+receiptRefJSON+`}`)
+	if _, err := c.Receipts.MarkInvoicePaid(context.Background(), receipts.MarkPaidRequest{ReceiptID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*calls)[0].key; got != "paid-"+id {
+		t.Fatalf("mark-paid key=%q", got)
+	}
+	c, calls = receiptsClient(t, 200, `{"result":"CANCEL_INVOICE_RESULT_CODE_OK","receipt":`+receiptRefJSON+`}`)
+	if _, err := c.Receipts.CancelInvoice(context.Background(), receipts.CancelRequest{ReceiptID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*calls)[0].key; got != "cancel-"+id {
+		t.Fatalf("cancel key=%q", got)
+	}
+	// An explicit key still wins.
+	c, calls = receiptsClient(t, 200, `{"result":"CANCEL_INVOICE_RESULT_CODE_OK","receipt":`+receiptRefJSON+`}`)
+	if _, err := c.Receipts.CancelInvoice(context.Background(), receipts.CancelRequest{ExternalID: "inv-9"}, receipts.WithIdempotencyKey("mine")); err != nil || (*calls)[0].key != "mine" {
+		t.Fatalf("err=%v calls=%+v", err, *calls)
 	}
 }
 

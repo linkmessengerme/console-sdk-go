@@ -2,8 +2,11 @@ package receipts
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -90,11 +93,21 @@ type Option func(*options)
 type options struct{ key string }
 
 // WithIdempotencyKey sets the Idempotency-Key (1-128 characters of letters,
-// digits, underscore, dash or colon). Without it a random UUIDv4 is generated.
-// To retry a create safely after an uncertain result, persist the key and reuse it
-// together with an identical request.
+// digits, underscore, dash or colon). Create without it derives the key from
+// CreateRequest.ExternalID (see ExternalIDKey) and refuses to send when there is
+// neither; mark-paid and cancel derive "paid-<id>" / "cancel-<id>".
+// To retry a create safely after an uncertain result, reuse the same key (or the
+// same ExternalID) together with an identical request.
 func WithIdempotencyKey(key string) Option {
 	return func(o *options) { o.key = strings.TrimSpace(key) }
+}
+
+// ExternalIDKey is the Idempotency-Key Create derives from an external id when no
+// key is given: "ext-" plus the first 40 lowercase hex characters of the SHA-256 of
+// the UTF-8 external id. The same order therefore always maps to the same key.
+func ExternalIDKey(externalID string) string {
+	sum := sha256.Sum256([]byte(externalID))
+	return "ext-" + hex.EncodeToString(sum[:])[:40]
 }
 
 // Service is the receipts client. Create it through link.Client.Receipts.
@@ -114,16 +127,21 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, opts ...Option)
 	if req.Kind == "" || req.Kind == KindUnspecified || (req.Phone != "" && req.MiniappSubject != nil) {
 		return nil, ErrInvalidRequest
 	}
-	return s.write(ctx, basePath, req, CreateResultOK, opts)
+	derived := ""
+	if req.ExternalID != "" {
+		derived = ExternalIDKey(req.ExternalID)
+	}
+	return s.write(ctx, basePath, req, CreateResultOK, opts, derived)
 }
 
 // MarkInvoicePaid marks an invoice paid. It is idempotent by state: marking a
-// paid invoice again answers OK. A key is still sent (generated if not given).
+// paid invoice again answers OK. A key is always sent: the given one, else
+// "paid-<ReceiptID>" (or "paid-" + ExternalIDKey(ExternalID) for an external id).
 func (s *Service) MarkInvoicePaid(ctx context.Context, req MarkPaidRequest, opts ...Option) (*ReceiptRef, error) {
 	if (req.ReceiptID == "") == (req.ExternalID == "") {
 		return nil, ErrInvalidRequest
 	}
-	return s.write(ctx, basePath+"/invoices/mark-paid", req, MarkPaidResultOK, opts)
+	return s.write(ctx, basePath+"/invoices/mark-paid", req, MarkPaidResultOK, opts, "paid-"+refSuffix(req.ReceiptID, req.ExternalID))
 }
 
 // CancelInvoice cancels an invoice. It is idempotent by state.
@@ -131,7 +149,7 @@ func (s *Service) CancelInvoice(ctx context.Context, req CancelRequest, opts ...
 	if (req.ReceiptID == "") == (req.ExternalID == "") {
 		return nil, ErrInvalidRequest
 	}
-	return s.write(ctx, basePath+"/invoices/cancel", req, CancelResultOK, opts)
+	return s.write(ctx, basePath+"/invoices/cancel", req, CancelResultOK, opts, "cancel-"+refSuffix(req.ReceiptID, req.ExternalID))
 }
 
 // Get reads a receipt by id. An unknown id (or another merchant's) is an HTTP 404 *link.APIError.
@@ -166,7 +184,16 @@ func (s *Service) read(ctx context.Context, path string, body any) (*Receipt, er
 	return out.Receipt, nil
 }
 
-func (s *Service) write(ctx context.Context, path string, body any, okResult string, opts []Option) (*ReceiptRef, error) {
+func refSuffix(receiptID, externalID string) string {
+	if receiptID != "" {
+		return receiptID
+	}
+	return ExternalIDKey(externalID)
+}
+
+// write sends one idempotent call. defaultKey is used when the caller gave no key;
+// empty means there is nothing to derive it from and the call is refused locally.
+func (s *Service) write(ctx context.Context, path string, body any, okResult string, opts []Option, defaultKey string) (*ReceiptRef, error) {
 	if s == nil || s.transport == nil {
 		return nil, ErrNilClient
 	}
@@ -177,11 +204,10 @@ func (s *Service) write(ctx context.Context, path string, body any, okResult str
 		}
 	}
 	if o.key == "" {
-		key, err := idempotency.NewKey()
-		if err != nil {
-			return nil, err
-		}
-		o.key = key
+		o.key = defaultKey
+	}
+	if o.key == "" {
+		return nil, fmt.Errorf("%w: pass receipts.WithIdempotencyKey(...) or set ExternalID so the key can be derived from it", ErrInvalidRequest)
 	}
 	if len(o.key) > maxKeyLen || idempotency.Validate(o.key) != nil {
 		return nil, ErrInvalidIdemKey

@@ -29,7 +29,8 @@ func main() {
 	}
 	ctx := context.Background()
 	externalID := required("LINK_ORDER_ID")
-	// Reuse the same key and an identical request after a timeout or lost response.
+	// Without WithIdempotencyKey the key is derived from ExternalID, so repeating the
+	// same call after a timeout or lost response never creates a second receipt.
 	ref, err := client.Receipts.Create(ctx, receipts.CreateRequest{
 		ExternalID: externalID,
 		Kind:       receipts.KindSale,
