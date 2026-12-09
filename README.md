@@ -199,6 +199,45 @@ The complete [own-backend example](https://github.com/linkmessengerme/console-sd
 shows the same flow in Node, including Swift/Kotlin integration, one-use challenge,
 own access/refresh tokens, rotation, refresh reuse revocation and logout.
 
+## Online receipts
+
+Use `client.Receipts` (types in `github.com/linkmessengerme/console-sdk-go/receipts`);
+it lazily requests **only `scope=receipts`** with its own token cache.
+
+```go
+ref, err := client.Receipts.Create(ctx, receipts.CreateRequest{
+    ExternalID: "order-1", Kind: receipts.KindSale,
+    Phone: "+99365000000", // or MiniappSubject: &receipts.MiniappSubject{AppID: appID, Sub: sub}
+    Lines: []receipts.Line{{Name: "Tea", Qty: 2, UnitPrice: 500, Amount: 1000}},
+}, receipts.WithIdempotencyKey("receipt-order-1"))
+if errors.Is(err, receipts.ErrRecipientNotFound) { /* the recipient is not a Link user */ }
+```
+
+`Get(ctx, id)` and `GetByExternalID(ctx, externalID)` return `*receipts.Receipt`, including
+`DeliveryStatus` and `DeliveryError` (for example `PRICE_NOT_SET`). `MarkInvoicePaid` and
+`CancelInvoice` take `MarkPaidRequest` / `CancelRequest` with exactly one of `ReceiptID` or `ExternalID`.
+Amounts are `int64` minor units (decimal strings on the wire). Responses never contain the
+recipient phone.
+
+`Create`, `MarkInvoicePaid` and `CancelInvoice` always send an `Idempotency-Key` (1-128 letters,
+digits, `_`, `-`, `:`). A random key would silently issue a duplicate receipt on a retry, so
+`Create` requires either `WithIdempotencyKey` or `ExternalID`; with only `ExternalID` the key is
+derived: `ext-` + the first 40 hex characters of SHA-256(`ExternalID`) (`receipts.ExternalIDKey`).
+With neither, `Create` returns `ErrInvalidRequest` without sending anything. `MarkInvoicePaid` and
+`CancelInvoice` default to `paid-<receipt id>` / `cancel-<receipt id>`. The server stores the key
+for `Create` for 24 hours (same key and body returns the stored result; a different body or the
+same `ExternalID` under another key is `ErrIdempotencyConflict`); mark-paid and cancel are
+idempotent by state, so repeating them is safe. Persist the key with your order and reuse it
+after a timeout.
+
+Refusals are `*receipts.ResultError`; `errors.Is` matches `ErrIdempotencyConflict`,
+`ErrRecipientNotFound`, `ErrRecipientLimit`, `ErrMerchantNotEnabled`, `ErrPhoneSendNotAllowed`,
+`ErrMiniappNotInProject`, `ErrInvalidTotals`, `ErrRefNotFound`, `ErrRefundExceedsTotal`,
+`ErrSenderNotReady` (create) and `ErrNotFound`, `ErrNotInvoice`, `ErrInvoiceClosed`
+(mark-paid, cancel). `errors.As` exposes the wire `Result`, HTTP status and the receipt when
+attached. Transient 429/503 answers are retried with the same key; auth and transport errors
+use the usual `link.APIError` classes.
+
 ## Mini Apps merchant payments
 
 Use `client.Payments` with request/response types from
