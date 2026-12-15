@@ -7,7 +7,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A title/body edit runs only the content policy; keep it from cancelling test runs.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && 'text' || 'code' }}
   cancel-in-progress: true
 jobs:
   test:
