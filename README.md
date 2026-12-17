@@ -199,6 +199,60 @@ The complete [own-backend example](https://github.com/linkmessengerme/console-sd
 shows the same flow in Node, including Swift/Kotlin integration, one-use challenge,
 own access/refresh tokens, rotation, refresh reuse revocation and logout.
 
+## Online receipts
+
+**Beta.** Receipts work once Link enables them for your project; until then every call is
+refused with `receipts.ErrMerchantNotEnabled`. Test credentials issue test receipts, which have no public check page.
+Sending by phone needs a separate permission (`receipts.ErrPhoneSendNotAllowed`); a receipt sent by phone waits in
+`awaiting_consent` until the buyer allows receipts from you. Delivery is asynchronous:
+the delivery status goes through `pending`, `awaiting_consent`, `queued`, `sent`, `delivered`,
+`read` or `failed`.
+
+Use `client.Receipts` (types in `github.com/linkmessengerme/console-sdk-go/receipts`);
+it lazily requests **only `scope=receipts`** with its own token cache.
+
+```go
+ref, err := client.Receipts.Create(ctx, receipts.CreateRequest{
+    ExternalID: "order-42", Kind: receipts.KindSale,
+    Phone: "+15555550100", // or MiniappSubject: &receipts.MiniappSubject{AppID: appID, Sub: sub}
+    Currency: "USD", Locale: "en-US",
+    Lines: []receipts.Line{{Name: "Green tea", Qty: 2, UnitPrice: 450, Amount: 900}},
+})
+if errors.Is(err, receipts.ErrRecipientNotFound) { /* the recipient is not a Link user */ }
+```
+
+`Get(ctx, id)` and `GetByExternalID(ctx, externalID)` return `*receipts.Receipt`, including
+`DeliveryStatus` and `DeliveryError` (for example `PRICE_NOT_SET`). `MarkInvoicePaid` and
+`CancelInvoice` take `MarkPaidRequest` / `CancelRequest` with exactly one of `ReceiptID` or `ExternalID`.
+Amounts are `int64` minor units (decimal strings on the wire). `Currency` (ISO 4217, upper case)
+and `Locale` (a BCP 47 tag such as `en-US`) are required; without them `Create` returns
+`ErrInvalidRequest` without sending anything. Responses never contain the recipient phone.
+
+`Create`, `MarkInvoicePaid` and `CancelInvoice` always send an `Idempotency-Key` (1-128 letters,
+digits, `_`, `-`, `:`). A random key would silently issue a duplicate receipt on a retry, so
+`Create` requires either `WithIdempotencyKey` or `ExternalID`; with only `ExternalID` the key is
+derived: `ext-` + the first 40 hex characters of SHA-256(`ExternalID`) (`receipts.ExternalIDKey`).
+With neither, `Create` returns `ErrInvalidRequest` without sending anything. `MarkInvoicePaid` and
+`CancelInvoice` default to `paid-<receipt id>` / `cancel-<receipt id>`. The server stores the key
+for `Create` for 24 hours (same key and body returns the stored result; a different body or the
+same `ExternalID` under another key is `ErrIdempotencyConflict`); mark-paid and cancel are
+idempotent by state, so repeating them is safe. Persist the key with your order and reuse it
+after a timeout.
+
+Refusals are `*receipts.ResultError`; `errors.Is` matches `ErrIdempotencyConflict`,
+`ErrRecipientNotFound`, `ErrRecipientLimit`, `ErrMerchantNotEnabled`, `ErrPhoneSendNotAllowed`,
+`ErrMiniappNotInProject`, `ErrInvalidTotals`, `ErrRefNotFound`, `ErrRefundExceedsTotal`,
+`ErrSenderNotReady` (create) and `ErrNotFound`, `ErrNotInvoice`, `ErrInvoiceClosed`
+(mark-paid, cancel). `errors.As` exposes the wire `Result`, HTTP status and the receipt when
+attached. A refusal is final and is never retried, even with HTTP 429 or 503
+(`ErrRecipientLimit`, `ErrSenderNotReady`): try again later with the same key. Gateway errors
+without a result code (408, 429, 5xx) are retried with the same key. A `link.APIError` with HTTP
+409 and no result code means the receipt cannot be changed any more (its refund limit is reached).
+Auth and transport errors use the usual `link.APIError` classes. See
+[examples/receipts-create-sale](examples/receipts-create-sale/main.go),
+[examples/receipts-refund](examples/receipts-refund/main.go) and
+[examples/receipts-invoice](examples/receipts-invoice/main.go).
+
 ## Idempotency
 
 OTP calls use `Idempotency-Key`. Pass a stable business key for production retries:

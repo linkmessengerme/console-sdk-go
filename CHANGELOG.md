@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0 — 2026-12-18
+
+- Added online receipts: `client.Receipts` with `Create`, `Get`, `GetByExternalID`,
+  `MarkInvoicePaid` and `CancelInvoice`, using a separate lazily minted `receipts` token.
+- `Create` needs an idempotency key (`receipts.WithIdempotencyKey`) or an `ExternalID`; with only
+  `ExternalID` the key is `ext-` + first 40 hex of SHA-256(external id) (`receipts.ExternalIDKey`),
+  so a retry never creates a duplicate receipt. Neither given is a local `ErrInvalidRequest`.
+  Mark-paid and cancel default to `paid-<id>` / `cancel-<id>`.
+- Domain refusals are typed: `*receipts.ResultError` matches `receipts.Err*` sentinels
+  with `errors.Is` (for example `ErrRecipientNotFound`, `ErrInvoiceClosed`).
+- `APIError.Body` keeps the raw response body of non-2xx answers.
+- Receipts are in beta: they work once Link enables them for your project.
+- `Create` requires `Currency` (ISO 4217, upper case) and `Locale` (BCP 47, for example `en-US`)
+  and returns `ErrInvalidRequest` without them, before any request.
+- A business refusal (a response with a `result` code) is final and is no longer retried, even
+  with HTTP 429 or 503; gateway errors without a result code are still retried with the same key.
+- Examples `receipts-create-sale`, `receipts-refund` and `receipts-invoice`.
+- New examples in a shared layout: `token`, `otp-send` and `login-verify-id-token`. The README
+  no longer describes Mini Apps merchant payments; that API is unchanged.
+
 ## 0.4.0 — 2026-10-29
 
 - Added Mini Apps merchant payments: create, read, lookup by merchant reference,

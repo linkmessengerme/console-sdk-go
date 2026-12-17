@@ -21,6 +21,9 @@ type APIError struct {
 	Message    string
 	Details    map[string]any
 	RequestID  string
+	// Body is the raw response body (at most 1 MiB), for domain refusals that carry
+	// a "result" code instead of an error code.
+	Body []byte
 }
 
 func (e *APIError) Error() string {
@@ -83,6 +86,7 @@ func decodeAPIError(resp *http.Response, body []byte) error {
 		StatusCode: resp.StatusCode,
 		Message:    http.StatusText(resp.StatusCode),
 		RequestID:  resp.Header.Get("X-Request-Id"),
+		Body:       body,
 	}
 	var envelope errorEnvelope
 	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Error.Code != "" {
@@ -130,4 +134,17 @@ func decodeAPIError(resp *http.Response, body []byte) error {
 	default:
 		return apiErr
 	}
+}
+
+// isDomainResult reports whether a non-2xx answer is a business refusal: a body with a
+// "result" code (for example a receipt recipient limit) and no error code. The same
+// request gets the same answer, so such a refusal is final and never retried.
+func isDomainResult(e *APIError) bool {
+	if e.Code != "" || len(e.Body) == 0 {
+		return false
+	}
+	var wire struct {
+		Result string `json:"result"`
+	}
+	return json.Unmarshal(e.Body, &wire) == nil && wire.Result != ""
 }

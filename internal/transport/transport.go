@@ -217,7 +217,7 @@ func isRetryable(err error) bool {
 		return true
 	}
 	apiErr := apiErrorFrom(err)
-	if apiErr == nil {
+	if apiErr == nil || isDomainResult(apiErr) {
 		return false
 	}
 	switch apiErr.StatusCode {
