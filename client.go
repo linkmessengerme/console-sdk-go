@@ -8,6 +8,7 @@ import (
 	"github.com/linkmessengerme/console-sdk-go/internal/credentials"
 	"github.com/linkmessengerme/console-sdk-go/internal/transport"
 	"github.com/linkmessengerme/console-sdk-go/otp"
+	"github.com/linkmessengerme/console-sdk-go/receipts"
 )
 
 type Client struct {
@@ -15,6 +16,7 @@ type Client struct {
 	Login    *LoginService
 	MiniApps *MiniAppsService
 	Payments *PaymentsService
+	Receipts *receipts.Service
 
 	transport *transport.Client
 	creds     *credentials.Credentials
@@ -28,6 +30,7 @@ type OTPService struct {
 const (
 	scopeOTP      = "otp"
 	scopePayments = "payments"
+	scopeReceipts = "receipts"
 )
 
 // NewClient builds a client programmatically from a client_id + the OAuth client's PEM
@@ -120,11 +123,17 @@ func newClient(creds *credentials.Credentials, options clientOptions) (*Client, 
 	if err != nil {
 		return nil, err
 	}
+	cfg.Scope = scopeReceipts
+	receiptsTransport, err := transport.New(cfg)
+	if err != nil {
+		return nil, err
+	}
 	c := &Client{transport: tr, creds: cloneCredentials(creds)}
 	c.OTP = &OTPService{client: c}
 	c.Login = &LoginService{transport: tr}
 	c.MiniApps = &MiniAppsService{transport: tr}
 	c.Payments = &PaymentsService{transport: paymentsTransport}
+	c.Receipts = receipts.NewService(receiptsTransport)
 	return c, nil
 }
 
